@@ -1,0 +1,31 @@
+# Build and IDE files
+[Bb]in/
+[Oo]bj/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.exe
+*.dll
+*.pdb
+*.msi
+
+# Local runtime state and build caches
+/app/
+/data/
+/cache/
+/artifacts/
+/TestResults/
+**/settings.json
+**/settings.json.*
+/self-test.json
+/test-results.json
+/*-diagnostic.json
+/*-test.json
+*.log
+.env
+.env.*
+*.pfx
+*.pem
+*.key
