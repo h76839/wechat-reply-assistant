@@ -17,15 +17,19 @@ public sealed class ChatHistory
         this.targetCount = targetCount;
         messages = initial.ToList();
     }
-    private static string TextKey(ChatMessage message) => message.Sender + ":" + Regex.Replace(message.Text.Normalize(System.Text.NormalizationForm.FormKC), @"\s+", "");
-    private static bool Same(ChatMessage a, ChatMessage b) => TextKey(a) == TextKey(b) &&
+    private static string TextKey(ChatMessage message) => Regex.Replace(message.Text.Normalize(System.Text.NormalizationForm.FormKC), @"\s+", "");
+    private static bool Same(ChatMessage a, ChatMessage b) => a.Sender == b.Sender && TextKey(a) == TextKey(b) &&
         !(a.TimeIsDirect && b.TimeIsDirect && a.TimeLabel != null && b.TimeLabel != null && a.TimeLabel != b.TimeLabel);
+    private static bool IsNameMissingInOneFrame(string a, string b) =>
+        a == ChatParser.UnknownGroupSender && b.StartsWith(ChatParser.NamedGroupSenderPrefix, StringComparison.Ordinal) ||
+        b == ChatParser.UnknownGroupSender && a.StartsWith(ChatParser.NamedGroupSenderPrefix, StringComparison.Ordinal);
     private static bool OcrCompatible(ChatMessage a, ChatMessage b)
     {
         if (Same(a, b)) return true;
-        if (a.Sender != b.Sender || (a.TimeIsDirect && b.TimeIsDirect && a.TimeLabel != b.TimeLabel)) return false;
+        if (a.TimeIsDirect && b.TimeIsDirect && a.TimeLabel != b.TimeLabel) return false;
         var x = TextKey(a); var y = TextKey(b);
-        if (Math.Min(x.Length, y.Length) < 14 || Math.Abs(x.Length - y.Length) > 2 ||
+        if (a.Sender != b.Sender) return IsNameMissingInOneFrame(a.Sender, b.Sender) && x == y;
+        if (Math.Min(x.Length, y.Length) + a.Sender.Length + 1 < 14 || Math.Abs(x.Length - y.Length) > 2 ||
             string.Join("|", Regex.Matches(x, @"\d+").Select(m => m.Value)) != string.Join("|", Regex.Matches(y, @"\d+").Select(m => m.Value))) return false;
         var previous = Enumerable.Range(0, y.Length + 1).ToArray();
         for (int i = 1; i <= x.Length; i++)
@@ -39,6 +43,8 @@ public sealed class ChatHistory
     private static ChatMessage Evidence(ChatMessage a, ChatMessage b)
     {
         var evidence = a.TimeIsDirect ? a : b.TimeIsDirect ? b : a.TimeLabel != null ? a : a with { TimeLabel = b.TimeLabel };
+        if (IsNameMissingInOneFrame(a.Sender, b.Sender))
+            evidence = evidence with { Sender = a.Sender == ChatParser.UnknownGroupSender ? b.Sender : a.Sender };
         if (!Same(a, b) && OcrCompatible(a, b)) evidence = evidence with { Text = TextKey(a).Length <= TextKey(b).Length ? a.Text : b.Text };
         return evidence;
     }
@@ -53,7 +59,8 @@ public sealed class ChatHistory
             int length = 0, exact = 0;
             while (k + length < known.Count && o + length < older.Count && OcrCompatible(older[o + length], known[k + length]))
             { if (Same(older[o + length], known[k + length])) exact++; length++; }
-            bool singleAnchor = length == 1 && ((older.Count == 1 && known.Count == 1) || (older[o].TimeIsDirect && known[k].TimeIsDirect && older[o].TimeLabel != null && older[o].TimeLabel == known[k].TimeLabel));
+            bool singleAnchor = length == 1 && older[o].Sender == known[k].Sender &&
+                ((older.Count == 1 && known.Count == 1) || (older[o].TimeIsDirect && known[k].TimeIsDirect && older[o].TimeLabel != null && older[o].TimeLabel == known[k].TimeLabel));
             if ((exact >= 2 || singleAnchor) && length > bestLength) { bestLength = length; bestOld = o; bestKnown = k; }
         }
         if (bestLength == 0) return null;
@@ -111,19 +118,20 @@ public static class HistoryCollector
         {
             await viewport.ScrollAsync(-12, token);
             var next = await viewport.ReadAsync(token);
-            if (next.Title != first.Title) throw new OperationCanceledException("聊天已切换，已停止补读");
+            if (!next.IsConversation(first.Title, first.Platform)) throw new OperationCanceledException("聊天已切换，已停止补读");
             if (SameViewport(page, next)) return (next, true);
             page = next;
         }
         return (page, false);
     }
-    public static async Task<HistoryReadResult> ReadAsync(IHistoryViewport viewport, string expectedTitle, IProgress<string>? progress, CancellationToken token, int targetCount = ChatHistory.TargetCount)
+    public static async Task<HistoryReadResult> ReadAsync(IHistoryViewport viewport, string expectedTitle,
+        IProgress<string>? progress, CancellationToken token, int targetCount = ChatHistory.TargetCount, ChatPlatform platform = ChatPlatform.WeChat)
     {
         if (!ChatHistory.IsValidCount(targetCount)) throw new ArgumentOutOfRangeException(nameof(targetCount));
         int pageLimit = Math.Max(35, targetCount * 2 + 10);
         int bottomPageLimit = Math.Max(12, targetCount / 3 + 4);
         var initial = await viewport.ReadAsync(token);
-        if (initial.Title != expectedTitle) throw new OperationCanceledException("聊天已切换，已停止补读");
+        if (!initial.IsConversation(expectedTitle, platform)) throw new OperationCanceledException("聊天已切换，已停止补读");
         var latest = await BottomAsync(viewport, initial, token, bottomPageLimit);
         if (!latest.AtBottom) throw new InvalidOperationException("无法确认最新消息位置，请先手动滚动到聊天底部，再补读");
         var history = new ChatHistory(latest.Frame.Messages, targetCount);
@@ -138,7 +146,7 @@ public static class HistoryCollector
             progress?.Report($"补读历史中：已识别 {Math.Min(history.Count, targetCount)}/{targetCount} 条；请勿移动鼠标，Esc 可停止。");
             await viewport.ScrollAsync(3, token);
             var older = await viewport.ReadAsync(token); pages++;
-            if (older.Title != expectedTitle) throw new OperationCanceledException("聊天已切换，已停止补读");
+            if (!older.IsConversation(expectedTitle, platform)) throw new OperationCanceledException("聊天已切换，已停止补读");
             if (SameViewport(previous, older))
             {
                 if (++unchanged >= 2) break;
@@ -155,11 +163,11 @@ public static class HistoryCollector
         }
         progress?.Report("补读完成，正在回到最新消息…");
         var restored = await BottomAsync(viewport, await viewport.ReadAsync(token), token, bottomPageLimit);
-        if (restored.Frame.Title != expectedTitle) throw new OperationCanceledException("聊天已切换，已停止补读");
+        if (!restored.Frame.IsConversation(expectedTitle, platform)) throw new OperationCanceledException("聊天已切换，已停止补读");
         var synchronized = history.AppendNewer(restored.Frame.Messages);
         var messages = history.Recent();
         bool atLatest = restored.AtBottom && (synchronized || restored.Frame.Fingerprint == latest.Frame.Fingerprint);
-        var observation = restored.Frame with { Messages = messages, Fingerprint = ChatParser.Fingerprint(expectedTitle, messages) };
+        var observation = restored.Frame with { Messages = messages, Fingerprint = ChatParser.Fingerprint(expectedTitle, messages, platform) };
         return new(observation, messages.Count >= targetCount, atLatest,
             messages.Count >= targetCount ? $"已读取最近 {targetCount} 条文字消息及可见时间信息" : $"已读取 {messages.Count}/{targetCount} 条文字消息；{stopReason}", pages) { BufferedMessages = history.Buffered() };
     }

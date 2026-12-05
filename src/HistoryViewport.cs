@@ -29,7 +29,7 @@ public sealed class WheelSession : IDisposable
     public void Check(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (stopped || GetAsyncKeyState(0x1B) != 0 || NativeWindow.ForegroundWeChat() != window)
+        if (stopped || GetAsyncKeyState(0x1B) != 0 || NativeWindow.ForegroundChat() != window)
         { stopped = true; throw new OperationCanceledException("补读已停止：按下 Esc 或窗口已切换"); }
         if (positioned && (!GetCursorPos(out var cursor) || Math.Abs(cursor.X - center.X) > 10 || Math.Abs(cursor.Y - center.Y) > 10))
         { stopped = true; throw new OperationCanceledException("鼠标已由你接管，补读已停止"); }
@@ -45,11 +45,11 @@ public sealed class WheelSession : IDisposable
         }
         Check(token);
         var inputs = Enumerable.Range(0, Math.Abs(notches)).Select(_ => new Input { Union = new InputUnion { Mouse = new MouseInput { Data = unchecked((uint)(Math.Sign(notches) * 120)), Flags = 0x0800 } } }).ToArray();
-        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length) throw new InvalidOperationException("微信未接受滚动输入，请确认微信与助手使用相同的运行权限");
+        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length) throw new InvalidOperationException("聊天窗口未接受滚动输入，请确认它与助手使用相同的运行权限");
     }
     public void Dispose()
     {
-        if (positioned && !stopped && NativeWindow.ForegroundWeChat() == window && GetCursorPos(out var cursor) && Math.Abs(cursor.X - center.X) <= 10 && Math.Abs(cursor.Y - center.Y) <= 10)
+        if (positioned && !stopped && NativeWindow.ForegroundChat() == window && GetCursorPos(out var cursor) && Math.Abs(cursor.X - center.X) <= 10 && Math.Abs(cursor.Y - center.Y) <= 10)
             SetCursorPos(original.X, original.Y);
     }
 }
@@ -58,18 +58,23 @@ public sealed class HistoryViewport : IHistoryViewport
 {
     private readonly ScreenReader reader;
     private readonly AssistantSettings settings;
-    private readonly (string Title, IntPtr Window, Rectangle TitleArea, Rectangle ChatArea) target;
+    private readonly ChatTarget target;
     private readonly WheelSession wheel;
     private readonly Action<ChatObservation>? trace;
-    public HistoryViewport(ScreenReader reader, AssistantSettings settings, (string Title, IntPtr Window, Rectangle TitleArea, Rectangle ChatArea) target, Action<ChatObservation>? trace = null)
+    public HistoryViewport(ScreenReader reader, AssistantSettings settings, ChatTarget target, Action<ChatObservation>? trace = null)
     { this.reader = reader; this.settings = settings; this.target = target; this.trace = trace; wheel = new(target.Window, target.ChatArea); }
     private async Task VerifyAsync(CancellationToken token)
     {
         wheel.Check(token);
         var current = await reader.ReadTitleAsync(settings);
         wheel.Check(token);
-        if (current.Title != target.Title || current.Window != target.Window || current.ChatArea != target.ChatArea)
-            throw new OperationCanceledException("联系人或窗口位置已变化，补读已停止");
+        if (!ChatParser.SameConversation(current.Title, target.Title))
+            throw new OperationCanceledException("聊天标题已变化，补读已停止");
+        if (!current.SameLayout(target))
+        {
+            var detail = trace == null ? "" : $"（{target.LayoutSource} {target.ChatArea} → {current.LayoutSource} {current.ChatArea}）";
+            throw new OperationCanceledException("聊天区域已变化，补读已停止" + detail);
+        }
     }
     public async Task<ChatObservation> ReadAsync(CancellationToken token)
     {

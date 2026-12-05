@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? requestCancellation;
     private bool monitoring, reading, generating;
     private string titleCandidate = "", lastRequested = "";
+    private ChatPlatform candidatePlatform;
     private int stableCount, automaticRequests;
     private DateTime lastRequestAt = DateTime.MinValue;
     private ChatObservation? observation;
@@ -41,6 +42,7 @@ public partial class MainWindow : Window
         SidebarBox.Text = settings.SidebarDip.ToString(CultureInfo.InvariantCulture);
         HeaderBox.Text = settings.HeaderDip.ToString(CultureInfo.InvariantCulture);
         InputBox.Text = settings.InputDip.ToString(CultureInfo.InvariantCulture);
+        AutoLayoutBox.IsChecked = settings.AutoDetectLayout;
         AutoHistoryBox.IsChecked = settings.AutoReadHistory;
         CustomHistoryCountBox.Text = settings.CustomHistoryMessageCount.ToString(CultureInfo.InvariantCulture);
         UpdateHistoryLabels();
@@ -54,11 +56,12 @@ public partial class MainWindow : Window
         UpdateFooter();
     }
 
-    private ContactProfile? ActiveProfile() => settings.Contacts.FirstOrDefault(x => ChatParser.NormalizeTitle(x.Name) == gate.Title);
+    private ContactProfile? ActiveProfile() => settings.Contacts.FirstOrDefault(x => x.Matches(gate.Title, gate.Platform));
     private void UpdateFooter() => FooterText.Text = "本机中文识别 · " + (settings.CloudEnabled && settings.ApiKey.Length > 0 ? settings.Provider + " 已配置" : "尚未启用云端") + " · 自动请求 " + automaticRequests + "/10";
-    private void Invalidate(string title = "")
+    private void Invalidate(string title = "", ChatPlatform? platform = null)
     {
-        gate.Reset(title);
+        gate.Reset(title, platform ?? gate.Platform);
+        if (title.Length == 0) LayoutStatus.Text = "";
         requestCancellation?.Cancel();
         historyCancellation?.Cancel();
         historyBuffer = null; historyAttempted = false; contextAtLatest = true; historyVerifiedLatest = false;
@@ -71,7 +74,10 @@ public partial class MainWindow : Window
     private void RefreshCurrent()
     {
         CurrentTitle.Text = string.IsNullOrEmpty(gate.Title) ? "等待识别" : gate.Title;
-        CurrentEnabled.IsEnabled = gate.Title.Length > 0 && !ChatParser.IsGroup(gate.Title);
+        PlatformText.Text = gate.Title.Length == 0 ? "当前聊天" : gate.Platform.DisplayName() + " · 当前聊天";
+        bool group = ChatParser.IsGroup(gate.Title);
+        CurrentEnabled.IsEnabled = gate.Title.Length > 0;
+        CurrentEnabled.Content = group ? "为这个群聊开启辅助" : "为这个联系人开启辅助";
         CurrentEnabled.IsChecked = ActiveProfile()?.Enabled == true;
     }
     private void ToggleMonitor(object sender, RoutedEventArgs e)
@@ -83,7 +89,7 @@ public partial class MainWindow : Window
             catch (Exception error) { monitoring = false; StatusText.Text = error.Message; return; }
             timer.Start();
             MonitorButton.Content = "暂停识别";
-            StatusText.Text = "已开始，请切换到微信主窗口。";
+            StatusText.Text = "已开始，请切换到微信或 QQ 主窗口。";
         }
         else
         {
@@ -98,14 +104,14 @@ public partial class MainWindow : Window
         if (!monitoring || reading || historyRunning || reader == null || closed) return;
         if (NativeWindow.IsOwnForeground())
         {
-            if (gate.Title.Length > 0) StatusText.Text = "显示上次识别结果；返回微信后继续更新。";
+            if (gate.Title.Length > 0) StatusText.Text = "显示上次识别结果，返回" + gate.Platform.DisplayName() + "后继续更新。";
             return;
         }
-        if (NativeWindow.ForegroundWeChat() == IntPtr.Zero)
+        if (NativeWindow.ForegroundChat() == IntPtr.Zero)
         {
             if (gate.Title.Length > 0) { Invalidate(); RefreshCurrent(); }
             titleCandidate = ""; stableCount = 0;
-            StatusText.Text = "等待微信位于前台。";
+            StatusText.Text = "等待微信或 QQ 位于前台。";
             return;
         }
         reading = true;
@@ -113,21 +119,21 @@ public partial class MainWindow : Window
         {
             var target = await reader.ReadTitleAsync(settings);
             if (!monitoring || closed) return;
-            if (target.Title != titleCandidate)
+            if (target.Platform != candidatePlatform || !ChatParser.SameConversation(target.Title, titleCandidate))
             {
-                titleCandidate = target.Title; stableCount = 1;
-                Invalidate(target.Title); RefreshCurrent();
+                titleCandidate = target.Title; candidatePlatform = target.Platform; stableCount = 1;
+                Invalidate(target.Title, target.Platform); RefreshCurrent();
                 StatusText.Text = "正在核对聊天标题…";
                 return;
             }
             stableCount++;
             if (stableCount < 2) return;
-            if (gate.Title != target.Title) { Invalidate(target.Title); RefreshCurrent(); }
-            if (ChatParser.IsGroup(target.Title)) { StatusText.Text = "群聊暂不支持，已暂停读取消息。"; return; }
+            if (!gate.IsCurrent(gate.Epoch, target.Title, target.Platform)) { Invalidate(target.Title, target.Platform); RefreshCurrent(); }
+            LayoutStatus.Text = "识别区域 · " + target.LayoutSource;
             var profile = ActiveProfile();
             if (profile?.Enabled != true)
             {
-                StatusText.Text = "此联系人尚未开启，只识别标题。";
+                StatusText.Text = ChatParser.IsGroup(target.Title) ? "此群聊尚未开启，只识别标题。" : "此联系人尚未开启，只识别标题。";
                 return;
             }
             if (settings.AutoReadHistory && !historyAttempted)
@@ -137,7 +143,7 @@ public partial class MainWindow : Window
             }
             var expectedEpoch = gate.Epoch;
             var current = await reader.ReadMessagesAsync(target, settings);
-            if (!monitoring || closed || !gate.IsCurrent(expectedEpoch, target.Title) || ActiveProfile()?.Enabled != true) return;
+            if (!monitoring || closed || !gate.IsCurrent(expectedEpoch, target.Title, target.Platform) || ActiveProfile()?.Enabled != true) return;
             if (historyBuffer == null) historyBuffer = new ChatHistory(current.Messages, settings.HistoryMessageCount);
             else if (!historyBuffer.AppendNewer(current.Messages))
             {
@@ -147,7 +153,7 @@ public partial class MainWindow : Window
             }
             contextAtLatest = !settings.AutoReadHistory || historyVerifiedLatest;
             var context = historyBuffer.Recent();
-            current = current with { Messages = context, Fingerprint = ChatParser.Fingerprint(current.Title, context) };
+            current = current with { Messages = context, Fingerprint = ChatParser.Fingerprint(current.Title, context, current.Platform) };
             ApplyObservation(current);
             StatusText.Text = "消息上下文 " + current.Messages.Count + "/" + settings.HistoryMessageCount + " 条 · " + DateTime.Now.ToString("HH:mm:ss");
             GenerateButton.IsEnabled = contextAtLatest && RequestPolicy.CanSend(settings, profile, observation) && !generating;
@@ -156,7 +162,8 @@ public partial class MainWindow : Window
             else if (!settings.CloudEnabled || settings.ApiKey.Length == 0)
                 ReplyStatus.Text = "本机识别已就绪。填写 GPT 设置后才能生成建议。";
             else if (current.Messages.Count == 0) ReplyStatus.Text = "等待可识别的文字消息。";
-            else if (current.Messages[^1].Sender == "我") ReplyStatus.Text = "最后一条是你发出的消息，等待对方回复。";
+            else if (current.Messages[^1].Sender == "我")
+                ReplyStatus.Text = profile.IsGroup ? "最后一条由你发出，等待其他成员发言。" : "最后一条是你发出的消息，等待对方回复。";
             else if (!generating && current.Fingerprint != lastRequested)
             {
                 if (automaticRequests >= 10) ReplyStatus.Text = "本次启动的自动请求已达 10 次；可手动点击重新生成。";
@@ -172,7 +179,7 @@ public partial class MainWindow : Window
                 // No partial OCR result is accepted and no request starts on this path.
                 if (NativeWindow.IsOwnForeground())
                 {
-                    StatusText.Text = "显示上次识别结果；返回微信后继续更新。";
+                    StatusText.Text = "显示上次识别结果，返回" + gate.Platform.DisplayName() + "后继续更新。";
                     return;
                 }
                 Invalidate(); RefreshCurrent();
@@ -186,7 +193,8 @@ public partial class MainWindow : Window
     {
         var snapshot = observation;
         var profile = ActiveProfile();
-        if (generating || historyRunning || !contextAtLatest || snapshot == null || profile == null || !RequestPolicy.CanSend(settings, profile, snapshot)) return;
+        if (generating || historyRunning || !contextAtLatest || snapshot == null || profile == null ||
+            !RequestPolicy.CanSend(settings, profile, snapshot, automatic)) return;
         if ((DateTime.UtcNow - lastRequestAt).TotalSeconds < 5) { ReplyStatus.Text = "请稍等几秒再生成。"; return; }
         var epoch = gate.Epoch;
         requestCancellation?.Dispose();
@@ -202,19 +210,19 @@ public partial class MainWindow : Window
         try
         {
             var result = await replies.GenerateAsync(settings, profile, snapshot, cancellation);
-            if (closed || cancellation.IsCancellationRequested || !gate.IsCurrent(epoch, snapshot.Title)) return;
+            if (closed || cancellation.IsCancellationRequested || !gate.IsCurrent(epoch, snapshot.Title, snapshot.Platform)) return;
             if (!NativeWindow.IsOwnForeground())
             {
-                if (NativeWindow.ForegroundWeChat() == IntPtr.Zero) return;
+                if (NativeWindow.ForegroundChat() == IntPtr.Zero) return;
                 var fresh = await reader!.ReadTitleAsync(settings);
-                if (fresh.Title != snapshot.Title || !gate.IsCurrent(epoch, snapshot.Title)) return;
+                if (!snapshot.IsConversation(fresh.Title, fresh.Platform) || !gate.IsCurrent(epoch, snapshot.Title, snapshot.Platform)) return;
             }
             if (ActiveProfile()?.Enabled != true) return;
             ShowReplies(result);
-            ReplyStatus.Text = "建议已生成；可直接修改，再复制到微信。";
+            ReplyStatus.Text = "建议已生成，可以修改后复制。";
         }
-        catch (OperationCanceledException) { if (gate.IsCurrent(epoch, snapshot.Title)) ReplyStatus.Text = "请求已取消或超时，可以重新生成。"; }
-        catch (Exception error) { if (!closed && gate.IsCurrent(epoch, snapshot.Title)) ReplyStatus.Text = error is System.Net.Http.HttpRequestException ? "暂时无法连接所选服务商，请检查网络后重试。" : error.Message; }
+        catch (OperationCanceledException) { if (gate.IsCurrent(epoch, snapshot.Title, snapshot.Platform)) ReplyStatus.Text = "请求已取消或超时，可以重新生成。"; }
+        catch (Exception error) { if (!closed && gate.IsCurrent(epoch, snapshot.Title, snapshot.Platform)) ReplyStatus.Text = error is System.Net.Http.HttpRequestException ? "暂时无法连接所选服务商，请检查网络后重试。" : error.Message; }
         finally
         {
             generating = false;
@@ -231,22 +239,33 @@ public partial class MainWindow : Window
             var box = new TextBox { Text = item.Text, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 65, MaxHeight = 160, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             content.Children.Add(box);
             var copy = new System.Windows.Controls.Button { Content = "复制回复", HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-            copy.Click += (_, _) => { try { System.Windows.Clipboard.SetText(box.Text); ReplyStatus.Text = "已复制，请自行粘贴到微信并发送。"; } catch { ReplyStatus.Text = "剪贴板暂时不可用，请手动复制。"; } };
+            copy.Click += (_, _) => { try { System.Windows.Clipboard.SetText(box.Text); ReplyStatus.Text = "已复制，可以粘贴到聊天窗口。"; } catch { ReplyStatus.Text = "剪贴板暂时不可用，请手动复制。"; } };
             content.Children.Add(copy);
             RepliesPanel.Children.Add(new Border { Background = System.Windows.Media.Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(13), Margin = new Thickness(0, 0, 0, 10), Child = content });
         }
     }
     private void ToggleContact(object sender, RoutedEventArgs e)
     {
-        if (gate.Title.Length == 0 || ChatParser.IsGroup(gate.Title)) return;
+        if (gate.Title.Length == 0) return;
         var profile = ActiveProfile();
-        if (profile == null) { profile = new() { Name = gate.Title }; settings.Contacts.Add(profile); }
+        if (profile == null)
+        {
+            var name = ChatParser.ConversationName(gate.Title);
+            if (settings.Contacts.Any(x => x.Platform == gate.Platform && ChatParser.NormalizeTitle(x.Name) == name))
+            {
+                RefreshCurrent();
+                StatusText.Text = "这个平台已有同名会话，请设置不同名称后再开启。";
+                return;
+            }
+            profile = new() { Name = name, IsGroup = ChatParser.IsGroup(gate.Title), Platform = gate.Platform };
+            settings.Contacts.Add(profile);
+        }
         profile.Enabled = CurrentEnabled.IsChecked == true;
         store.Save(settings);
         var title = gate.Title;
         Invalidate(title); RefreshCurrent(); RefreshContacts();
         lastRequested = "";
-        StatusText.Text = profile.Enabled ? "已开启，返回微信后读取消息。" : "已关闭，此人的消息不会提交给 GPT。";
+        StatusText.Text = profile.Enabled ? "已开启，返回" + profile.Platform.DisplayName() + "后读取消息。" : "已关闭此会话的辅助。";
     }
     private void RefreshContacts() { ContactsList.ItemsSource = null; ContactsList.ItemsSource = settings.Contacts.OrderBy(x => x.Name).ToList(); }
     private void EditCurrent(object sender, RoutedEventArgs e)
@@ -254,12 +273,20 @@ public partial class MainWindow : Window
         ContactsTab.IsSelected = true;
         var profile = ActiveProfile();
         if (profile != null) { ContactsList.SelectedItem = profile; LoadContact(profile); }
-        else { NewContact(sender, e); ContactName.Text = gate.Title; }
+        else
+        {
+            NewContact(sender, e);
+            ContactName.Text = ChatParser.ConversationName(gate.Title);
+            ContactIsGroup.IsChecked = ChatParser.IsGroup(gate.Title);
+            ContactPlatform.SelectedIndex = (int)gate.Platform;
+        }
     }
     private void LoadContact(ContactProfile profile)
     {
         editing = profile;
         ContactName.Text = profile.Name; ContactEnabled.IsChecked = profile.Enabled;
+        ContactIsGroup.IsChecked = profile.IsGroup;
+        ContactPlatform.SelectedIndex = (int)profile.Platform;
         ContactBackground.Text = profile.Background; ContactStyle.Text = profile.Style;
     }
     private void ContactSelected(object sender, SelectionChangedEventArgs e) { if (ContactsList.SelectedItem is ContactProfile p) LoadContact(p); }
@@ -267,22 +294,28 @@ public partial class MainWindow : Window
     {
         editing = null; ContactsList.SelectedItem = null;
         ContactName.Text = ""; ContactEnabled.IsChecked = false;
+        ContactIsGroup.IsChecked = false;
+        ContactPlatform.SelectedIndex = 0;
         ContactBackground.Text = ""; ContactStyle.Text = new ContactProfile().Style;
     }
     private void SaveContact(object sender, RoutedEventArgs e)
     {
         var name = ChatParser.NormalizeTitle(ContactName.Text);
-        if (name.Length == 0 || name.Length > 60 || ChatParser.IsGroup(name)) { System.Windows.MessageBox.Show("请填写一个有效的单聊标题或唯一备注名。"); return; }
-        if (settings.Contacts.Any(x => x != editing && ChatParser.NormalizeTitle(x.Name) == name)) { System.Windows.MessageBox.Show("这个联系人已经存在，请从列表中选择后编辑。"); return; }
+        bool group = ContactIsGroup.IsChecked == true;
+        var platform = ContactPlatform.SelectedIndex == 1 ? ChatPlatform.QQ : ChatPlatform.WeChat;
+        if (name.Length == 0 || name.Length > 60 || (!group && ChatParser.IsGroup(name))) { System.Windows.MessageBox.Show("请填写有效的联系人备注名或群名称，并核对会话类型。"); return; }
+        if (settings.Contacts.Any(x => x != editing && x.Platform == platform && ChatParser.NormalizeTitle(x.Name) == name))
+        { System.Windows.MessageBox.Show("这个平台已有同名会话。请编辑已有设置，或给会话设置不同名称。"); return; }
         var profile = editing ?? new ContactProfile();
         profile.Name = name; profile.Enabled = ContactEnabled.IsChecked == true;
+        profile.IsGroup = group; profile.Platform = platform;
         profile.Background = ContactBackground.Text.Trim(); profile.Style = ContactStyle.Text.Trim();
         if (editing == null) settings.Contacts.Add(profile);
         editing = profile;
         store.Save(settings); RefreshContacts();
         var title = gate.Title; Invalidate(title); RefreshCurrent(); lastRequested = "";
         ContactsList.SelectedItem = profile;
-        StatusText.Text = "联系人设置已保存。";
+        StatusText.Text = "会话设置已保存。";
     }
     private void RemoveContact(object sender, RoutedEventArgs e)
     {
@@ -300,6 +333,7 @@ public partial class MainWindow : Window
         settings.Provider = ProviderBox.SelectedIndex == 1 ? "DeepSeek" : "OpenAI";
         settings.CloudEnabled = CloudBox.IsChecked == true;
         settings.AutoReadHistory = AutoHistoryBox.IsChecked == true;
+        settings.AutoDetectLayout = AutoLayoutBox.IsChecked == true;
         settings.SidebarDip = sidebar; settings.HeaderDip = header; settings.InputDip = input;
         store.Save(settings);
         Invalidate(); RefreshCurrent(); titleCandidate = ""; stableCount = 0; lastRequested = "";
@@ -309,18 +343,19 @@ public partial class MainWindow : Window
     private void SetTopmost(object sender, RoutedEventArgs e) => Topmost = ((System.Windows.Controls.CheckBox)sender).IsChecked == true;
     private async void GenerateClicked(object sender, RoutedEventArgs e) => await GenerateAsync(false);
     private void OpenFixture(object sender, RoutedEventArgs e) => new FixtureWindow().Show();
+    private void OpenQqFixture(object sender, RoutedEventArgs e) => new FixtureWindow(platform: ChatPlatform.QQ).Show();
 
     private void ApplyObservation(ChatObservation current)
     {
         if (observation?.Fingerprint == current.Fingerprint) return;
-        gate.Reset(current.Title); requestCancellation?.Cancel(); RepliesPanel.Children.Clear();
+        gate.Reset(current.Title, current.Platform); requestCancellation?.Cancel(); RepliesPanel.Children.Clear();
         observation = current; RefreshCurrent();
         TranscriptBox.Text = current.Messages.Count > 0 ? ChatParser.Transcript(current.Messages) : "暂未识别到文字气泡。图片、表情和语音暂不处理。";
     }
-    private async Task<bool> CollectHistoryAsync((string Title, IntPtr Window, System.Drawing.Rectangle TitleArea, System.Drawing.Rectangle ChatArea) target)
+    private async Task<bool> CollectHistoryAsync(ChatTarget target)
     {
         historyRunning = true; historyAttempted = true; contextAtLatest = false;
-        requestCancellation?.Cancel(); gate.Reset(target.Title);
+        requestCancellation?.Cancel(); gate.Reset(target.Title, target.Platform);
         historyCancellation?.Dispose(); historyCancellation = new();
         var token = historyCancellation.Token;
         SetHistoryControls(true); GenerateButton.IsEnabled = false;
@@ -328,9 +363,9 @@ public partial class MainWindow : Window
         try
         {
             using var viewport = new HistoryViewport(reader!, settings, target);
-            var result = await HistoryCollector.ReadAsync(viewport, target.Title, new Progress<string>(text => { if (!closed && !token.IsCancellationRequested) HistoryStatus.Text = text; }), token, settings.HistoryMessageCount);
+            var result = await HistoryCollector.ReadAsync(viewport, target.Title, new Progress<string>(text => { if (!closed && !token.IsCancellationRequested) HistoryStatus.Text = text; }), token, settings.HistoryMessageCount, target.Platform);
             token.ThrowIfCancellationRequested();
-            if (!monitoring || closed || !gate.IsCurrent(epoch, target.Title) || ActiveProfile()?.Enabled != true) return false;
+            if (!monitoring || closed || !gate.IsCurrent(epoch, target.Title, target.Platform) || ActiveProfile()?.Enabled != true) return false;
             historyBuffer = new ChatHistory(result.BufferedMessages, settings.HistoryMessageCount);
             contextAtLatest = result.AtLatest;
             historyVerifiedLatest = result.AtLatest;
@@ -364,7 +399,7 @@ public partial class MainWindow : Window
     private void UpdateHistoryLabels()
     {
         HistoryHeading.Text = $"最近消息与时间（最多{settings.HistoryMessageCount}条）";
-        AutoHistoryText.Text = $"首次进入已开启的单聊时，自动滚动补读最近{settings.HistoryMessageCount}条文字消息";
+        AutoHistoryText.Text = $"首次进入已开启的会话时，自动滚动补读最近{settings.HistoryMessageCount}条文字消息";
     }
     private void SetHistoryControls(bool busy)
     {
@@ -391,8 +426,9 @@ public partial class MainWindow : Window
             Invalidate(title); RefreshCurrent(); lastRequested = "";
         }
         if (!monitoring || reader == null || gate.Title.Length == 0 || ActiveProfile()?.Enabled != true)
-        { HistoryStatus.Text = $"已设为{count}条。请先开始识别，并为当前单聊开启辅助。"; return; }
+        { HistoryStatus.Text = $"已设为{count}条。请先开始识别，并为当前会话开启辅助。"; return; }
         var expectedTitle = gate.Title;
+        var expectedPlatform = gate.Platform;
         historyAttempted = true;
         historyRunning = true; historyCancellation?.Dispose(); historyCancellation = new();
         var token = historyCancellation.Token;
@@ -400,10 +436,11 @@ public partial class MainWindow : Window
         requestCancellation?.Cancel(); contextAtLatest = false; GenerateButton.IsEnabled = false;
         try
         {
-            HistoryStatus.Text = $"请在 3 秒内切回这个微信聊天；随后补读{count}条，Esc 可停止。";
+            HistoryStatus.Text = $"请在 3 秒内切回这个{expectedPlatform.DisplayName()}聊天。随后补读{count}条，Esc 可停止。";
             await Task.Delay(3000, token);
             var target = await reader.ReadTitleAsync(settings);
-            if (target.Title != expectedTitle) throw new OperationCanceledException("聊天已切换，未开始补读");
+            if (target.Platform != expectedPlatform || !ChatParser.SameConversation(target.Title, expectedTitle))
+                throw new OperationCanceledException("聊天已切换，未开始补读");
             token.ThrowIfCancellationRequested();
             await CollectHistoryAsync(target);
         }
@@ -421,7 +458,7 @@ public partial class MainWindow : Window
         else if (!deepSeek && ModelBox.Text.StartsWith("deepseek-", StringComparison.OrdinalIgnoreCase)) ModelBox.Text = "gpt-6-luna";
         var provider = deepSeek ? "DeepSeek" : "OpenAI";
         EndpointText.Text = deepSeek ? "接口：https://api.deepseek.com" : "接口：https://api.openai.com";
-        CloudConsentText.Text = "允许已开启联系人的识别文字发送给 " + provider;
+        CloudConsentText.Text = "允许已开启会话的识别文字发送给 " + provider;
         if (ConnectionStatus != null) ConnectionStatus.Text = "请确认密钥属于 " + provider + "；测试连接只提交一段固定虚构聊天。";
     }
     private async void TestConnectionClicked(object sender, RoutedEventArgs e)

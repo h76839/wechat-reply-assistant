@@ -28,11 +28,95 @@ public static class SelfTests
             Require(Directory.Exists(expectedData), "数据目录未创建");
             return Task.FromResult("数据目录及运行临时目录均位于程序所在盘");
         });
+        await Check("自动定位适应侧栏、标题和输入框大小，边界不明时保留备用", () =>
+        {
+            foreach (var (scale, sidebar, header, input) in new[] { (1.0, 235, 72, 100), (1.5, 385, 96, 205) })
+            {
+                int Px(int value) => (int)(value * scale);
+                using var frame = new Bitmap(Px(1000), Px(720), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using var graphics = Graphics.FromImage(frame);
+                using var sideFill = new SolidBrush(Color.FromArgb(224, 226, 225));
+                using var edge = new SolidBrush(Color.FromArgb(230, 230, 230));
+                var topOfInput = frame.Height - Px(input);
+                graphics.Clear(Color.FromArgb(247, 247, 247));
+                Require(WeChatLayout.Detect(frame, scale) == default, "无可靠边界时不应自动选择坐标");
+                graphics.FillRectangle(sideFill, 0, 0, Px(sidebar), frame.Height);
+                var partial = WeChatLayout.Detect(frame, scale);
+                Require(partial.Sidebar == Px(sidebar) && partial.Header == null && partial.Input == null, "缺失的分隔线应保留备用尺寸");
+                graphics.FillRectangle(Brushes.White, Px(sidebar) + Px(8), topOfInput, frame.Width - Px(sidebar) - Px(16), Px(input));
+                graphics.FillRectangle(edge, Px(sidebar), Px(header), frame.Width - Px(sidebar), Px(1));
+                graphics.FillRectangle(Brushes.Black, Px(sidebar) + Px(74), Px(header) + Px(1), Px(205), Px(16));
+                using var noticeEdge = new SolidBrush(Color.FromArgb(217, 217, 217));
+                graphics.FillRectangle(noticeEdge, Px(sidebar), Px(header + 20), frame.Width - Px(sidebar), Px(1));
+                graphics.FillRectangle(edge, Px(sidebar) + Px(8), topOfInput, frame.Width - Px(sidebar) - Px(16), Px(1));
+                graphics.FillRectangle(edge, Px(sidebar) + Px(30), Px(130), Px(180), Px(35));
+                var detected = WeChatLayout.Detect(frame, scale);
+                Require(detected.Sidebar == Px(sidebar) && detected.Header == Px(header) && detected.Input == Px(input), $"识别坐标不正确：{detected}");
+                graphics.FillRectangle(Brushes.Black, Px(sidebar) + Px(50), topOfInput - Px(7), Px(390), Px(5));
+                var aboveEditor = WeChatLayout.Detect(frame, scale);
+                Require(aboveEditor.Input == Px(input), $"滚动消息靠近输入区时丢失分隔线：{aboveEditor}");
+            }
+            var target = new ChatTarget("测试", new IntPtr(1), new Rectangle(20, 20, 1000, 720),
+                new Rectangle(300, 100, 450, 40), new Rectangle(300, 140, 700, 430), "自动");
+            Require(target.SameLayout(target with { ChatArea = new Rectangle(300, 141, 700, 429) }) &&
+                !target.SameLayout(target with { ChatArea = new Rectangle(300, 152, 700, 418) }) &&
+                !target.SameLayout(target with { WindowBounds = new Rectangle(21, 20, 1000, 720) }), "区域稳定性校验错误");
+            return Task.FromResult("验证 100% 和 150% 缩放以及缺少分隔线时的回退");
+        });
         await Check("按位置区分发言人并排除时间", () =>
         {
             var messages = ChatParser.Parse([new("17:58", 390, 10, 40, 14), new("晚上有空吗", 65, 60, 100, 20), new("我先确认一下", 650, 120, 130, 20)], 830);
             Require(messages.Count == 2 && messages[0].Sender == "对方" && messages[1].Sender == "我", "发言人或时间过滤失败");
             return Task.FromResult(ChatParser.Transcript(messages));
+        });
+        await Check("QQ 区域排除群成员栏和输入框，识别浅色文字气泡", () =>
+        {
+            var bounds = new Rectangle(-200, 70, 1088, 825);
+            var list = new Rectangle(107, 161, 600, 581);
+            var (title, chat) = QqLayout.FromMessageList(bounds, list, 1);
+            Require(title.Left == list.Left && title.Bottom < list.Top && list.Contains(chat) &&
+                chat.Right < list.Right && chat.Bottom < list.Bottom, "QQ 区域超出消息列表");
+            using var image = new Bitmap(600, 250);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.Clear(Color.FromArgb(242, 242, 242));
+                using var blue = new SolidBrush(Color.FromArgb(203, 233, 251));
+                graphics.FillRectangle(Brushes.White, 56, 60, 215, 31);
+                graphics.FillRectangle(blue, 357, 114, 194, 31);
+            }
+            var timeline = BubbleClassifier.Timeline(image, [
+                new("17:58", 277, 10, 46, 12), new("小林", 69, 42, 28, 12),
+                new("今天有空吗", 69, 67, 96, 14), new("我先看看", 368, 122, 76, 14),
+                new("界面提示", 69, 171, 64, 14)
+            ], true, 1, platform: ChatPlatform.QQ);
+            var messages = ChatParser.Parse(timeline, image.Width);
+            Require(messages.Select(x => x.Sender).SequenceEqual(["群成员 · 小林", "我"]) &&
+                messages.All(x => x.TimeLabel == "17:58"), "QQ 气泡、时间或发言人识别错误");
+            return Task.FromResult("群成员侧栏不进识别区，灰底界面文字不进入上下文");
+        });
+        await Check("QQ 和微信的同名会话独立授权，请求与旧配置兼容", async () =>
+        {
+            var fake = new FakeHandler();
+            using var client = new ReplyClient(fake);
+            var legacy = JsonSerializer.Deserialize<ContactProfile>("""{"Name":"周末群","IsGroup":true,"Enabled":true}""")!;
+            var qq = new ContactProfile { Name = "周末群", IsGroup = true, Enabled = true, Platform = ChatPlatform.QQ };
+            var settings = new AssistantSettings { CloudEnabled = true, ProtectedApiKey = Secrets.Protect("local-test-placeholder") };
+            var messages = new List<ChatMessage> { new("群成员 · 小林", "要去公园吗？", 10) };
+            var qqFrame = new ChatObservation("周末群(8)", messages, "test", Platform: ChatPlatform.QQ);
+            var wechatFrame = qqFrame with { Platform = ChatPlatform.WeChat };
+            Require(legacy.Platform == ChatPlatform.WeChat && RequestPolicy.CanSend(settings, legacy, wechatFrame, automatic: true), "旧配置未保留微信权限");
+            Require(!RequestPolicy.CanSend(settings, legacy, qqFrame, automatic: true) && !RequestPolicy.CanSend(settings, qq, wechatFrame), "同名会话串用平台权限");
+            Require(!RequestPolicy.CanSend(settings, qq, qqFrame with { IsTest = true }), "QQ 测试窗口可联网");
+            var gate = new SessionGate();
+            gate.Reset(qqFrame.Title, ChatPlatform.QQ);
+            Require(gate.IsCurrent(gate.Epoch, "周末群(9)", ChatPlatform.QQ) &&
+                !gate.IsCurrent(gate.Epoch, qqFrame.Title, ChatPlatform.WeChat), "QQ 请求会应用到微信会话");
+            Require(ChatParser.Fingerprint(qqFrame.Title, messages, qqFrame.Platform) != ChatParser.Fingerprint(wechatFrame.Title, messages, wechatFrame.Platform), "平台切换没有改变上下文指纹");
+            var result = await client.GenerateAsync(settings, qq, qqFrame, default);
+            using var payload = JsonDocument.Parse(fake.Body);
+            Require(result.Count == 3 && fake.Calls == 1 &&
+                payload.RootElement.GetProperty("instructions").GetString()!.Contains("QQ回复顾问"), "QQ 回复请求未使用对应的平台");
+            return "使用虚构会话和模拟接口验证";
         });
         await Check("跨聊天及关闭联系人使旧请求失效", () =>
         {
@@ -41,11 +125,72 @@ public static class SelfTests
             Require(!gate.IsCurrent(pending, "测试乙"), "关闭后旧请求仍有效");
             return Task.FromResult("旧请求均被拒绝");
         });
-        await Check("联系人必须精确匹配，群聊不启用", () =>
+        await Check("群聊人数变化保留会话设置，单聊与群聊隔离", () =>
         {
             Require(ChatParser.NormalizeTitle("测试 甲") == "测试甲", "标题空格处理失败");
-            Require(ChatParser.IsGroup("测试群（12）") && ChatParser.IsGroup("测试群(12)"), "群聊未识别");
-            return Task.FromResult("标题及群聊检查通过");
+            var group = new ContactProfile { Name = "项目群(2026)", Enabled = true, IsGroup = true };
+            var existing = JsonSerializer.Deserialize<ContactProfile>("""{"Name":"项目群","Enabled":true}""")!;
+            Require(group.Matches("项目群（2026）（12）") && group.Matches("项目群(2026)(13)"), "人数变化或群名内部数字处理错误");
+            Require(!existing.IsGroup && existing.Matches("项目群") && !existing.Matches("项目群(12)"), "旧版联系人权限被用于群聊");
+            var gate = new SessionGate();
+            gate.Reset("测试群（12）");
+            Require(gate.IsCurrent(gate.Epoch, "测试群(13)") && !gate.IsCurrent(gate.Epoch, "测试群"), "切换会话的判断错误");
+            return Task.FromResult("旧配置仍按单聊解释，稳定群名按类型匹配");
+        });
+        await Check("群聊成员昵称、多行气泡、缺失昵称与自己的气泡", () =>
+        {
+            using var image = new Bitmap(830, 295);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.Clear(Color.FromArgb(247, 247, 247));
+                using var incoming = new SolidBrush(Color.FromArgb(235, 235, 235));
+                using var outgoing = new SolidBrush(Color.FromArgb(155, 235, 144));
+                graphics.FillRectangle(incoming, 68, 50, 220, 47);
+                graphics.FillRectangle(incoming, 68, 123, 220, 31);
+                graphics.FillRectangle(incoming, 68, 174, 220, 28);
+                graphics.FillRectangle(outgoing, 570, 227, 215, 31);
+            }
+            OcrLine[] lines = [
+                new("17:58", 395, 5, 40, 13),
+                new("小林", 81, 35, 29, 12), new("第一行", 81, 55, 48, 14),
+                new("第二行", 82, 76, 48, 14),
+                new("我", 81, 108, 14, 10), new("我是群成员的同名昵称", 81, 132, 145, 14),
+                new("另一个未识别昵称的消息", 81, 183, 160, 14),
+                new("我的回复", 583, 235, 70, 14)
+            ];
+            var messages = ChatParser.Parse(BubbleClassifier.Timeline(image, lines, true, 1), image.Width);
+            Require(messages.Select(x => x.Sender).SequenceEqual(["群成员 · 小林", "群成员 · 我", ChatParser.UnknownGroupSender, "我"]), ChatParser.Transcript(messages));
+            Require(messages[0].Text == "第一行\n第二行" && messages[0].TimeIsDirect && messages.All(x => x.TimeLabel == "17:58"), "多行或时间标签错误");
+            var recovered = ChatParser.Parse(BubbleClassifier.Timeline(image, lines.Where(x => x.Text != "小林"), true, 1, lines), image.Width);
+            Require(recovered.SequenceEqual(messages), "备用 OCR 未正确补充昵称，或改变了消息正文");
+            return Task.FromResult("群昵称与本人不会混淆，缺失昵称有独立标记");
+        });
+        await Check("已开启的群聊可自动请求，模型收到成员区分", async () =>
+        {
+            var fake = new FakeHandler();
+            using var client = new ReplyClient(fake);
+            var settings = new AssistantSettings { CloudEnabled = true, ProtectedApiKey = Secrets.Protect("local-test-placeholder") };
+            var group = new ContactProfile { Name = "虚构群", Enabled = true, IsGroup = true };
+            var observation = new ChatObservation("虚构群（12）", [new("群成员 · 小林", "周六拍照吗？", 30), new(ChatParser.UnknownGroupSender, "我有空", 60)], "test");
+            Require(RequestPolicy.CanSend(settings, group, observation, automatic: true), "已开启群聊的其他成员发言未触发自动请求");
+            var ownLast = observation with { Messages = [.. observation.Messages, new("我", "收到", 90)] };
+            Require(!RequestPolicy.CanSend(settings, group, ownLast, automatic: true) && RequestPolicy.CanSend(settings, group, ownLast), "最后由本人发言时只应允许手动请求");
+            Require(!RequestPolicy.CanSend(settings, group, observation with { Title = "另一群(12)" }, automatic: true) &&
+                !RequestPolicy.CanSend(settings, group, observation with { IsTest = true }, automatic: true), "未通过群聊的会话或测试数据校验");
+            Require(!RequestPolicy.CanSend(settings, new() { Name = "虚构群", Enabled = true }, observation, automatic: true), "单聊许可被用于群聊");
+            group.Enabled = false;
+            Require(!RequestPolicy.CanSend(settings, group, observation, automatic: true), "关闭辅助的群聊仍允许自动请求");
+            group.Enabled = true;
+            settings.CloudEnabled = false;
+            Require(!RequestPolicy.CanSend(settings, group, observation, automatic: true), "云端辅助关闭时仍允许自动请求");
+            settings.CloudEnabled = true;
+            var result = await client.GenerateAsync(settings, group, observation, default);
+            using var payload = JsonDocument.Parse(fake.Body);
+            var instructions = payload.RootElement.GetProperty("instructions").GetString()!;
+            var input = payload.RootElement.GetProperty("input").GetString()!;
+            Require(result.Count == 3 && fake.Calls == 1 && instructions.Contains("多人群聊") &&
+                input.Contains("群成员 · 小林") && input.Contains(ChatParser.UnknownGroupSender), "请求丢失群聊提示或发言人标签");
+            return "使用模拟接口核对群聊提示和发言标签";
         });
         await Check("密钥 Windows 用户加密往返", () =>
         {

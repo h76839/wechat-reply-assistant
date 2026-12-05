@@ -9,6 +9,6 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>WeChatReplyAssistant</AssemblyName>
     <RootNamespace>WeChatReplyAssistant</RootNamespace>
-    <Version>0.4.1</Version>
+    <Version>0.6.0</Version>
   </PropertyGroup>
 </Project>

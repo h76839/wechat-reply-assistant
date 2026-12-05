@@ -1,7 +1,7 @@
-<Window x:Class="WeChatReplyAssistant.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="微信回复助手 · Windows 原型" Width="370" Height="820" MinWidth="340" MinHeight="640" WindowStartupLocation="Manual" Background="#F3F6F4" Foreground="#18342D" FontFamily="Microsoft YaHei UI" FontSize="13">
+<Window x:Class="WeChatReplyAssistant.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="聊天回复助手 · 微信与 QQ" Width="370" Height="820" MinWidth="340" MinHeight="640" WindowStartupLocation="Manual" Background="#F3F6F4" Foreground="#18342D" FontFamily="Microsoft YaHei UI" FontSize="13">
   <Grid Margin="20">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <DockPanel><TextBlock Text="微信回复助手" FontSize="25" FontWeight="SemiBold"/><Border Background="#DFECE4" CornerRadius="8" Padding="8,4" HorizontalAlignment="Right"><TextBlock Text="原型 0.4.1" FontSize="12"/></Border></DockPanel>
+    <DockPanel><TextBlock Text="聊天回复助手" FontSize="25" FontWeight="SemiBold"/><Border Background="#DFECE4" CornerRadius="8" Padding="8,4" HorizontalAlignment="Right"><TextBlock Text="原型 0.6.0" FontSize="12"/></Border></DockPanel>
     <TextBlock Grid.Row="1" Text="打开指定聊天，获得可自行修改的回复建议。" Foreground="#677C70" Margin="0,8,0,18"/>
     <TabControl Grid.Row="2" Background="Transparent" BorderThickness="0">
       <TabItem Header="聊天助手">
@@ -9,42 +9,47 @@
           <StackPanel Margin="0,14,4,0">
             <Border Background="White" CornerRadius="12" Padding="16" Margin="0,0,0,12">
               <StackPanel>
-                <TextBlock Text="当前聊天" Foreground="#677C70" FontSize="12"/>
+                <TextBlock x:Name="PlatformText" Text="当前聊天" Foreground="#677C70" FontSize="12"/>
                 <TextBlock x:Name="CurrentTitle" Text="等待识别" FontSize="24" FontWeight="SemiBold" Margin="0,6,0,5"/>
                 <CheckBox x:Name="CurrentEnabled" Content="为这个联系人开启辅助" IsEnabled="False" Click="ToggleContact"/>
-                <TextBlock x:Name="StatusText" Text="点击开始，再切换到微信。" Foreground="#677C70" Margin="0,4,0,0"/>
+                <TextBlock x:Name="StatusText" Text="点击开始，再切换到微信或 QQ。" Foreground="#677C70" Margin="0,4,0,0"/>
+                <TextBlock x:Name="LayoutStatus" Foreground="#677C70" FontSize="11"/>
               </StackPanel>
             </Border>
             <WrapPanel Margin="0,0,0,10">
               <Button x:Name="MonitorButton" Content="开始识别" Click="ToggleMonitor" Background="#186949" Foreground="White"/>
-              <Button Content="联系人设置" Click="EditCurrent"/>
-              <Button Content="测试聊天" Click="OpenFixture"/>
+              <Button Content="会话设置" Click="EditCurrent"/>
+              <Button Content="测试微信" Click="OpenFixture"/>
+              <Button Content="测试 QQ" Click="OpenQqFixture"/>
             </WrapPanel>
             <WrapPanel Margin="0,0,0,4"><Button x:Name="HistoryButton" Content="补读30条" Tag="30" Click="ReadHistoryClicked"/><Button x:Name="History60Button" Content="补读60条" Tag="60" Click="ReadHistoryClicked"/><Button x:Name="CancelHistoryButton" Content="停止补读" Click="CancelHistoryClicked" IsEnabled="False"/></WrapPanel>
             <WrapPanel Margin="0,0,0,4"><TextBox x:Name="CustomHistoryCountBox" Text="90" Width="65" MaxLength="3" VerticalContentAlignment="Center" AutomationProperties.Name="自定义补读条数" ToolTip="输入1～300的整数"/><Button x:Name="CustomHistoryButton" Content="自定义补读" Click="CustomHistoryClicked"/><TextBlock Text="1～300条" FontSize="11" Foreground="#78877E" VerticalAlignment="Center"/></WrapPanel>
-            <TextBlock x:Name="HistoryStatus" Text="首次进入已开启的单聊时自动补读；补读会滚动聊天，移动鼠标或按 Esc 可停止。" FontSize="11" Foreground="#78877E" Margin="0,0,0,8"/>
+            <TextBlock x:Name="HistoryStatus" Text="首次进入已开启的会话时自动补读。移动鼠标或按 Esc 可停止滚动。" FontSize="11" Foreground="#78877E" Margin="0,0,0,8"/>
             <TextBlock x:Name="HistoryHeading" Text="最近消息与时间（最多30条）" FontWeight="SemiBold" Margin="0,5,0,7"/>
-            <TextBox x:Name="TranscriptBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="130" MaxHeight="280" VerticalScrollBarVisibility="Auto" Text="开启联系人后，消息会出现在这里。"/>
-            <TextBlock x:Name="ReadHint" Text="按微信可见时间分段；未显示具体时间的消息会注明同一时间段或时间未显示。" FontSize="11" Foreground="#78877E" Margin="0,6,0,14"/>
+            <TextBox x:Name="TranscriptBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="130" MaxHeight="280" VerticalScrollBarVisibility="Auto" Text="为当前会话开启辅助后，消息会出现在这里。"/>
+            <TextBlock x:Name="ReadHint" Text="时间取自聊天窗口可见的标签，可能只精确到一个时间段。" FontSize="11" Foreground="#78877E" Margin="0,6,0,14"/>
             <DockPanel Margin="0,0,0,8"><TextBlock Text="回复建议" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/><Button x:Name="GenerateButton" Content="重新生成" Click="GenerateClicked" HorizontalAlignment="Right" IsEnabled="False"/></DockPanel>
             <TextBlock x:Name="ReplyStatus" Text="尚未配置 GPT。可先测试联系人和消息识别。" Foreground="#677C70" Margin="0,0,0,10"/>
             <StackPanel x:Name="RepliesPanel"/>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
-      <TabItem x:Name="ContactsTab" Header="联系人">
+      <TabItem x:Name="ContactsTab" Header="会话">
         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,14,4,0">
-          <TextBlock Text="每个人分别开启，背景和语气分别保存。" Foreground="#677C70"/>
+          <TextBlock Text="单聊和群聊可以分别开启辅助，并保存背景和语气。" Foreground="#677C70"/>
           <ListBox x:Name="ContactsList" Height="135" Margin="0,10,0,12" SelectionChanged="ContactSelected"/>
-          <TextBlock Text="微信聊天标题 / 唯一备注名" Margin="0,0,0,5"/>
+          <TextBlock Text="聊天平台" Margin="0,0,0,5"/>
+          <ComboBox x:Name="ContactPlatform" SelectedIndex="0" Padding="8,6" Margin="0,0,0,8"><ComboBoxItem Content="微信"/><ComboBoxItem Content="QQ"/></ComboBox>
+          <TextBlock Text="联系人备注名或群名称" Margin="0,0,0,5"/>
           <TextBox x:Name="ContactName"/>
-          <CheckBox x:Name="ContactEnabled" Content="开启这个联系人的辅助"/>
+          <CheckBox x:Name="ContactIsGroup" Content="这是群聊"/>
+          <CheckBox x:Name="ContactEnabled" Content="开启这个会话的辅助"/>
           <TextBlock Text="关系和沟通目标" Margin="0,8,0,5"/>
           <TextBox x:Name="ContactBackground" Height="90" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
           <TextBlock Text="希望保持的语气" Margin="0,12,0,5"/>
           <TextBox x:Name="ContactStyle" Height="75" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
-          <WrapPanel Margin="0,16,0,10"><Button Content="保存联系人" Click="SaveContact" Background="#186949" Foreground="White"/><Button Content="新增" Click="NewContact"/><Button Content="移除" Click="RemoveContact"/></WrapPanel>
-          <TextBlock Text="按聊天标题精确匹配。请给同名联系人设置不同的微信备注名；群聊暂不支持。" FontSize="12" Foreground="#78877E"/>
+          <WrapPanel Margin="0,16,0,10"><Button Content="保存会话" Click="SaveContact" Background="#186949" Foreground="White"/><Button Content="新增" Click="NewContact"/><Button Content="移除" Click="RemoveContact"/></WrapPanel>
+          <TextBlock Text="建议从当前聊天开启辅助。手动填写时请省略群人数。同一平台请使用可区分的会话名称。" FontSize="12" Foreground="#78877E"/>
         </StackPanel></ScrollViewer>
       </TabItem>
       <TabItem Header="设置">
@@ -57,14 +62,15 @@
           <PasswordBox x:Name="ApiKeyBox" Padding="8"/>
           <TextBlock Text="密钥以 Windows 当前用户加密保存，不写入聊天日志。" FontSize="11" Foreground="#78877E" Margin="0,5,0,8"/>
           <TextBlock Text="模型名称" Margin="0,6,0,5"/><TextBox x:Name="ModelBox"/>
-          <CheckBox x:Name="CloudBox"><TextBlock x:Name="CloudConsentText" Text="允许已开启联系人的识别文字发送给所选服务商" MaxWidth="260" TextWrapping="Wrap"/></CheckBox>
-          <TextBlock Text="开启后自动生成建议，可能产生 API 费用。只发送文字及你填写的背景、语气，不发送截图；每次启动最多自动请求 10 次，每次至少间隔 30 秒。" FontSize="12" Foreground="#78877E"/>
+          <CheckBox x:Name="CloudBox"><TextBlock x:Name="CloudConsentText" Text="允许已开启会话的识别文字发送给所选服务商" MaxWidth="260" TextWrapping="Wrap"/></CheckBox>
+          <TextBlock Text="已开启辅助的单聊和群聊都可自动生成建议。请求包含文字、发言标签及你填写的背景和语气，可能产生 API 费用。" FontSize="12" Foreground="#78877E"/>
           <Button x:Name="TestConnectionButton" Content="测试连接（使用虚构消息）" Click="TestConnectionClicked" HorizontalAlignment="Left" Margin="0,12,0,5"/>
           <TextBlock x:Name="ConnectionStatus" Foreground="#677C70" FontSize="12"/>
           <Separator Margin="0,18,0,14"/>
-          <CheckBox x:Name="AutoHistoryBox"><TextBlock x:Name="AutoHistoryText" Text="首次进入已开启的单聊时，自动滚动补读最近30条文字消息" MaxWidth="260" TextWrapping="Wrap"/></CheckBox>
+          <CheckBox x:Name="AutoHistoryBox"><TextBlock x:Name="AutoHistoryText" Text="首次进入已开启的会话时，自动滚动补读最近30条文字消息" MaxWidth="260" TextWrapping="Wrap"/></CheckBox>
           <TextBlock Text="识别区域" FontSize="18" FontWeight="SemiBold"/>
-          <TextBlock Text="如果标题或消息位置不对，调整下列尺寸。单位随 Windows 缩放换算。微信需使用浅色主题，建议保持输入框高度固定。" Foreground="#78877E" FontSize="12" Margin="0,8,0,12"/>
+          <CheckBox x:Name="AutoLayoutBox" Content="自动定位微信聊天区域"/>
+          <TextBlock Text="微信和 QQ 请使用浅色主题。QQ 自动定位消息列表。以下是微信的备用尺寸。" Foreground="#78877E" FontSize="12" Margin="0,8,0,12"/>
           <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="85"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
             <TextBlock Text="左侧列表宽度" VerticalAlignment="Center"/><TextBox Grid.Column="1" x:Name="SidebarBox" Margin="0,3"/>
             <TextBlock Grid.Row="1" Text="聊天顶部高度" VerticalAlignment="Center"/><TextBox Grid.Row="1" Grid.Column="1" x:Name="HeaderBox" Margin="0,3"/>
@@ -74,7 +80,7 @@
           <CheckBox Content="建议窗口保持在最上层" Click="SetTopmost"/>
           <TextBlock x:Name="SettingsStatus" Foreground="#677C70" Margin="0,8,0,0"/>
           <Separator Margin="0,16,0,12"/>
-          <TextBlock Text="联系人设置保存在本机，聊天正文和截图默认不落盘。复制回复后，请自行粘贴到微信。" FontSize="12" Foreground="#78877E"/>
+          <TextBlock Text="联系人设置保存在本机，聊天正文和截图默认不落盘。复制后可自行粘贴到聊天窗口。" FontSize="12" Foreground="#78877E"/>
         </StackPanel></ScrollViewer>
       </TabItem>
     </TabControl>

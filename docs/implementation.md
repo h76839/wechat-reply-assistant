@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-  A["进入已开启的单聊，或手动选择条数"] --> B["核对微信前台窗口、联系人和位置"]
+  A["进入已开启的会话，或手动选择条数"] --> B["核对前台窗口、平台、会话类型和位置"]
   B --> C["下滚并确认聊天底部"]
   C --> D["在本机识别可见文字及时间标签"]
   D --> E{"已有足够消息与时间线索，或无法继续？"}
@@ -20,7 +20,9 @@ flowchart TD
 
 | 文件 | 职责 |
 | --- | --- |
-| [ScreenReader.cs](../src/ScreenReader.cs) | 验证微信窗口、按 DPI 换算区域、OCR、发言人与时间标签识别 |
+| [ScreenReader.cs](../src/ScreenReader.cs) | 验证前台聊天窗口、按 DPI 换算区域、OCR、发言人与时间标签识别 |
+| [WeChatLayout.cs](../src/WeChatLayout.cs) | 根据浅色界面分隔线估计侧栏、标题和输入区尺寸 |
+| [QqLayout.cs](../src/QqLayout.cs) | 用 Windows 无障碍接口获取 QQNT 的消息列表边界，排除输入框和群成员侧栏 |
 | [HistoryViewport.cs](../src/HistoryViewport.cs) | 滚轮输入、翻页等待与停止条件 |
 | [ChatHistory.cs](../src/ChatHistory.cs) | 重叠匹配、合并、时间补全与最近消息窗口 |
 | [MainWindow.xaml.cs](../src/MainWindow.xaml.cs) | 自动与手动触发、联系人许可、界面状态 |
@@ -28,6 +30,10 @@ flowchart TD
 | [SelfTests.cs](../src/SelfTests.cs) 和 [HistoryTests.cs](../src/HistoryTests.cs) | 使用虚构数据与模拟接口的自检 |
 
 0.4.1 在旧标题区域 OCR 返回空结果时识别微信顶部，再从原来的标题区域筛选文本。此前在微信 4.1.15.55 和 Windows 150% 缩放下复现了短标题识别失败，同一环境下修复后连续三次成功读取标题和可见文字。
+
+0.5.0 使用标题末尾的人数判断群聊。设置和跨屏校验使用固定群名称及会话类型。群消息结合昵称位置、文字气泡颜色与行间背景来归属发言者。补读合并时可用重叠页中读到的昵称补全一侧缺失的昵称，同时仍需要可靠的重叠消息。自 0.5.2 起，群聊沿用单聊的自动生成条件和请求上限。
+
+0.6.0 加入 Windows QQNT。会话设置、补读结果和建议按平台区分，缺少平台字段的旧会话设置按微信读取。当前适配中文浅色主题 QQ 主窗口的消息页。
 
 ## 重现测试
 
@@ -41,7 +47,10 @@ Start-Process -Wait -FilePath .\app\WeChatReplyAssistant.exe -ArgumentList @('--
 Get-Content -LiteralPath $report -Raw -Encoding utf8
 ```
 
-将 `--history-self-test` 换成 `--diagnose-window`，并去掉 `--history-count` 及条数，可以对前台真实微信执行只读诊断。建议改用另一个报告文件名。诊断记录窗口几何、DPI、标题长度、消息数量和错误等信息。
+在参数数组末尾加入 `'--group-fixture'`，可改为虚构群聊并检查两位成员和自己的发言。
+加入 `'--qq-fixture'` 可使用 QQ 浅色气泡和消息列表。加入 `'--layout-fixture'` 可改变侧栏、标题与输入区的尺寸。
+
+将 `--history-self-test` 换成 `--diagnose-window`，并去掉 `--history-count` 及条数，可以对前台微信或 QQ 执行本地诊断。改用另一个报告文件名。诊断记录窗口几何、DPI、标题长度、消息数量和错误。对于 QQ，可增加 `--layout-only`，只检查窗口定位，不截图或识别聊天文字。
 
 ## DeepSeek 上下文缓存实验
 
